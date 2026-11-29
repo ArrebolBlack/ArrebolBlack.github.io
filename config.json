@@ -45,7 +45,7 @@
   "blog": [],
 
   "shared_links": {
-    "foveawam_website": null
+    "foveawam_website": "https://foveawam.github.io/"
   },
 
   "opensource": [
@@ -57,7 +57,7 @@
       "image_alt": "Overview of the OnTimeBench benchmark and its 14 tasks",
       "links": [
         { "label": "Website", "shared": "foveawam_website" },
-        { "label": "Code", "url": null },
+        { "label": "Code", "url": "https://github.com/ArrebolBlack/OnTimeBench" },
         { "label": "Dataset", "url": "https://huggingface.co/datasets/JiaqiYin/OnTimeBench" }
       ]
     },
@@ -96,8 +96,8 @@
       "image_crop": [2260, 1244],
       "links": [
         { "label": "Website", "shared": "foveawam_website" },
-        { "label": "Paper", "url": null },
-        { "label": "Code", "url": null },
+        { "label": "Paper", "url": "https://arxiv.org/abs/2611.31705" },
+        { "label": "Code", "url": "https://github.com/ArrebolBlack/FoveaWAM" },
         { "label": "Weights", "url": "https://huggingface.co/JiaqiYin/FoveaWAM" }
       ]
     },
