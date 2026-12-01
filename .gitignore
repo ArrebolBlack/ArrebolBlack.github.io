@@ -6,3 +6,8 @@ app/
 Thumbs.db
 *.swp
 desktop.ini
+
+# Local preview and build output
+_site/
+__pycache__/
+.venv/

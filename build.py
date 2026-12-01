@@ -1,18 +1,24 @@
 """
 build.py — Generate site from config.json + Markdown blog posts
-Usage:  python build.py [--config CONFIG] [--output OUTPUT]
+Usage: python build.py [--site-dir _site] or python build.py --serve
 """
 
+import argparse
+import html as _html_mod
 import json
 import re
-import sys
-import os
-import html as _html_mod
+import shutil
+import tempfile
 from datetime import datetime
+from itertools import chain
+from pathlib import Path
 from textwrap import indent
+from urllib.parse import urlsplit
 
-DEFAULT_CONFIG = "config.json"
-DEFAULT_OUTPUT = "index.html"
+from blog_content import copy_post_assets, load_posts
+
+DEFAULT_CONFIG = Path(__file__).with_name("config.json")
+BUILD_MARKER = ".personal-site-build"
 
 SOCIAL_ICONS = {
     "email":   "https://cdn.simpleicons.org/gmail",
@@ -123,6 +129,8 @@ _CSS = """\
     .post-article blockquote p{margin:6px 0}
     .post-article ul,.post-article ol{padding-left:24px;margin:10px 0}
     .post-article li{margin:4px 0;line-height:1.65}
+    .post-article table{display:block;max-width:100%;overflow-x:auto;border-collapse:collapse;margin:16px 0}
+    .post-article th,.post-article td{padding:6px 10px;border:1px solid var(--rule);text-align:start}
     .post-meta{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px}
     .post-date{color:var(--muted);font-size:.9rem}
     .post-divider{border:none;border-top:1px solid var(--rule);margin:32px 0}
@@ -144,78 +152,8 @@ def parse_md_links(text):
     return text
 
 
-def inline_md(text):
-    text = re.sub(r'!\[([^\]]*)\]\(([^)]+)\)', r'<img src="\2" alt="\1">', text)
-    text = re.sub(r'\[([^\]]+)\]\(([^)]+)\)', r'<a href="\2">\1</a>', text)
-    text = re.sub(r'\*\*([^*]+)\*\*', r'<strong>\1</strong>', text)
-    text = re.sub(r'\*([^*]+)\*', r'<em>\1</em>', text)
-    text = re.sub(r'`([^`]+)`', r'<code>\1</code>', text)
-    return text
 
 
-def md_to_html(text):
-    lines = text.split('\n')
-    parts = []
-    i = 0
-    in_code = False
-    code_lines = []
-    in_list = False
-
-    while i < len(lines):
-        line = lines[i]
-        stripped = line.strip()
-
-        if stripped.startswith('```'):
-            if in_code:
-                escaped = '\n'.join(_html_mod.escape(l) for l in code_lines)
-                parts.append('<pre><code>' + escaped + '</code></pre>')
-                code_lines = []
-                in_code = False
-            else:
-                in_code = True
-            i += 1
-            continue
-
-        if in_code:
-            code_lines.append(line)
-            i += 1
-            continue
-
-        if in_list and not (stripped.startswith('- ') or stripped.startswith('* ') or stripped.startswith('  ')):
-            parts.append('</ul>')
-            in_list = False
-
-        if stripped.startswith('####'):
-            parts.append(f'<h4>{inline_md(stripped[4:].strip())}</h4>')
-        elif stripped.startswith('###'):
-            parts.append(f'<h3>{inline_md(stripped[3:].strip())}</h3>')
-        elif stripped.startswith('##'):
-            parts.append(f'<h2>{inline_md(stripped[2:].strip())}</h2>')
-        elif stripped.startswith('# '):
-            parts.append(f'<h1>{inline_md(stripped[1:].strip())}</h1>')
-        elif stripped in ('---', '***', '___'):
-            parts.append('<hr class="rule">')
-        elif stripped.startswith('- ') or stripped.startswith('* '):
-            if not in_list:
-                parts.append('<ul>')
-                in_list = True
-            parts.append(f'<li>{inline_md(stripped[2:])}</li>')
-        elif stripped.startswith('> '):
-            parts.append(f'<blockquote><p>{inline_md(stripped[2:])}</p></blockquote>')
-        elif stripped == '':
-            parts.append('')
-        else:
-            parts.append(f'<p>{inline_md(stripped)}</p>')
-
-        i += 1
-
-    if in_list:
-        parts.append('</ul>')
-    if in_code:
-        escaped = '\n'.join(_html_mod.escape(l) for l in code_lines)
-        parts.append('<pre><code>' + escaped + '</code></pre>')
-
-    return '\n'.join(parts)
 
 
 # ---------- Component builders ----------
@@ -420,30 +358,24 @@ def build_education(edu_list):
 
 # ---------- Blog helpers ----------
 
-def _blog_slug(post):
-    f = post.get("file", "")
-    if f:
-        return os.path.splitext(os.path.basename(f))[0]
-    return re.sub(r'[^a-z0-9]+', '-', post.get("title", "post").lower()).strip('-')
+def _blog_tags(post):
+    return " ".join(f'<span class="tag">{_html_mod.escape(tag)}</span>' for tag in post.get("tags", []))
 
 
-def _blog_card(post, rel_prefix=""):
-    slug = _blog_slug(post)
-    title = post.get("title", "")
-    date = post.get("date", "")
-    summary = post.get("summary", "")
-    image = post.get("image", "")
-    tags = post.get("tags", [])
-    tags_html = " ".join(f'<span class="tag">{t}</span>' for t in tags)
-    cover_html = f'<img class="blog-card-cover" src="{rel_prefix}{image}" alt="{title}" loading="lazy">' if image else ""
+def _blog_card(post):
+    title = _html_mod.escape(post["title"])
+    summary = _html_mod.escape(post.get("summary", ""))
+    image = _html_mod.escape(post.get("image", ""))
+    tags_html = _blog_tags(post)
+    cover_html = f'<img class="blog-card-cover" src="{image}" alt="" loading="lazy">' if image else ""
     no_cover = " no-cover" if not image else ""
     return (
-        f'    <a href="{rel_prefix}blog/{slug}.html" class="card-link">\n'
+        f'    <a href="blog/{post["slug"]}.html" class="card-link">\n'
         f'    <article class="blog-card{no_cover}">\n'
         f'      {cover_html}\n'
         f'      <div>\n'
         f'        <h3>{title}</h3>\n'
-        f'        <span class="card-date">{date}</span>\n'
+        f'        <span class="card-date">{post["date"]}</span>\n'
         f'        <p class="card-summary">{summary}</p>\n'
         f'        <div class="tags">{tags_html}</div>\n'
         f'      </div>\n'
@@ -645,84 +577,122 @@ def build_blog_page(cfg):
 
 
 def build_post_page(cfg, post):
-    slug = _blog_slug(post)
-    title = post.get("title", "")
-    date = post.get("date", "")
+    title = _html_mod.escape(post["title"])
     image = post.get("image", "")
-    tags = post.get("tags", [])
-    tags_html = " ".join(f'<span class="tag">{t}</span>' for t in tags)
-    md_file = post.get("file", "")
-
-    if md_file and os.path.isfile(md_file):
-        with open(md_file, "r", encoding="utf-8") as f:
-            md_text = f.read()
-        content_html = md_to_html(md_text)
-    else:
-        content_html = f'<p>{parse_md_links(post.get("summary", ""))}</p>'
-
-    cover_html = f'<img class="post-cover" src="../{image}" alt="{title}">' if image else ""
-
-    # Fix relative image paths: blog_src/<slug>/images/* and assets/*
-    post_dir = os.path.dirname(md_file) if md_file else ""
-    content_html = content_html.replace('src="assets/', 'src="../assets/')
-    if post_dir:
-        content_html = content_html.replace('src="images/', f'src="../{post_dir}/images/')
-
+    if image and not (urlsplit(image).scheme or image.startswith("/")):
+        image = "../" + image
+    cover_html = f'<img class="post-cover" src="{_html_mod.escape(image)}" alt="">' if image else ""
     body = f'''    <a class="back-link" href="../blog.html">&larr; Back to Blog</a>
     <article class="post-article">
       <h1>{title}</h1>
       <div class="post-meta">
-        <span class="post-date">{date}</span>
-        <div class="tags">{tags_html}</div>
+        <span class="post-date">{post["date"]}</span>
+        <div class="tags">{_blog_tags(post)}</div>
       </div>
       {cover_html}
-      {content_html}
+      {post["html"]}
     </article>
     <hr class="post-divider">
     <a class="back-link" href="../blog.html">&larr; Back to Blog</a>'''
-
     return _page_html(cfg, f'{cfg["name"]} · {title}', body, current="Blog", rel_prefix="../")
 
 
 # ---------- Main ----------
 
+def _write_pages(output, cfg):
+    posts = cfg["blog"]
+    (output / "index.html").write_text(build_html(cfg), encoding="utf-8")
+    (output / "blog.html").write_text(build_blog_page(cfg), encoding="utf-8")
+    if posts:
+        articles = output / "blog"
+        articles.mkdir()
+        for post in posts:
+            page = articles / f'{post["slug"]}.html'
+            page.write_text(build_post_page(cfg, post), encoding="utf-8")
+        copy_post_assets(output, posts)
+
+
+def _copy_shared_assets(source, target):
+    for path in chain((source,), source.rglob("*")):
+        if path.is_symlink() or path.is_junction():
+            raise ValueError(f"shared assets must not contain filesystem links: {path}")
+    shutil.copytree(source, target)
+
+
+def build_site(config, output, *, preview_slug=None):
+    """Stage a complete, source-free website before replacing the previous build."""
+    config = Path(config).resolve()
+    root = config.parent
+    output = Path(output)
+    if output.is_symlink() or output.is_junction():
+        raise ValueError(f"output must be a real build directory: {output}")
+    output = output.resolve()
+    if output == root or output in root.parents or any(
+        output.is_relative_to(root / name) for name in ("assets", "blog_src", ".git")
+    ):
+        raise ValueError(f"choose a separate build directory: {output}")
+    if output.exists() and (not output.is_dir() or
+            (any(output.iterdir()) and not (output / BUILD_MARKER).is_file())):
+        raise ValueError(f"output already contains other files: {output}")
+
+    cfg = json.loads(config.read_text(encoding="utf-8-sig"))
+    cfg["blog"] = load_posts(root, cfg.get("blog", []), preview_slug=preview_slug)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".site-build-") as scratch:
+        stage = Path(scratch) / "site"
+        stage.mkdir()
+        _write_pages(stage, cfg)
+        if (root / "assets").is_dir():
+            _copy_shared_assets(root / "assets", stage / "assets")
+        (stage / BUILD_MARKER).write_text("Generated by build.py\n", encoding="utf-8")
+
+        previous = Path(scratch) / "previous"
+        if output.exists():
+            output.rename(previous)
+        try:
+            stage.rename(output)
+        except OSError:
+            if previous.exists() and not output.exists():
+                previous.rename(output)
+            raise
+    return len(cfg["blog"])
+
+
+def _export_legacy(config, homepage):
+    """Keep the older --output invocation available for exporting to the working tree."""
+    with tempfile.TemporaryDirectory() as scratch:
+        site = Path(scratch) / "site"
+        build_site(config, site)
+        shutil.copyfile(site / "index.html", homepage)
+        shutil.copyfile(site / "blog.html", "blog.html")
+        if (site / "blog").is_dir():
+            shutil.copytree(site / "blog", "blog", dirs_exist_ok=True)
+
+
 def main():
-    config_path = DEFAULT_CONFIG
-    output_path = DEFAULT_OUTPUT
-
-    args = sys.argv[1:]
-    i = 0
-    while i < len(args):
-        if args[i] == "--config" and i + 1 < len(args):
-            config_path = args[i + 1]
-            i += 2
-        elif args[i] == "--output" and i + 1 < len(args):
-            output_path = args[i + 1]
-            i += 2
+    parser = argparse.ArgumentParser(description="Build the personal website from Markdown.")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--site-dir", type=Path, help="complete release directory (default: _site)")
+    mode.add_argument("--serve", action="store_true", help="preview the site on localhost")
+    mode.add_argument("--output", type=Path, help="legacy export: write a homepage plus blog files in the working directory")
+    parser.add_argument("--preview-post", metavar="SLUG", help="include one draft in a local preview")
+    parser.add_argument("--port", type=int, default=8000, help="preview port (default: 8000)")
+    args = parser.parse_args()
+    if args.preview_post is not None and not args.serve:
+        parser.error("--preview-post requires --serve")
+    try:
+        if args.serve:
+            from local_preview import serve_preview
+            serve_preview(args.config.resolve(), args.port, args.preview_post, build_site)
+        elif args.output:
+            _export_legacy(args.config, args.output)
         else:
-            i += 1
-
-    with open(config_path, "r", encoding="utf-8") as f:
-        cfg = json.load(f)
-
-    with open(output_path, "w", encoding="utf-8") as f:
-        f.write(build_html(cfg))
-    print(f"[OK] Generated {output_path}")
-
-    with open("blog.html", "w", encoding="utf-8") as f:
-        f.write(build_blog_page(cfg))
-    print("[OK] Generated blog.html")
-
-    blog_list = cfg.get("blog", [])
-    if blog_list:
-        os.makedirs("blog", exist_ok=True)
-        for post in blog_list:
-            slug = _blog_slug(post)
-            post_html = build_post_page(cfg, post)
-            path = os.path.join("blog", f"{slug}.html")
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(post_html)
-            print(f"[OK] Generated {path}")
+            output = args.site_dir or args.config.resolve().parent / "_site"
+            count = build_site(args.config, output)
+            print(f"Built {output.resolve()} ({count} published posts)")
+    except (ValueError, OSError) as exc:
+        parser.exit(1, f"Build failed: {exc}\n")
 
 
 if __name__ == "__main__":
